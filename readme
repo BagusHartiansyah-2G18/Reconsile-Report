@@ -1,0 +1,246 @@
+# SAP - SATU Reconciliation Tool
+
+## Overview
+
+This application is used to perform SAP and SATU data reconciliation, validate transaction data, generate ATGM pricing information, validate inbound shipment data, and produce a final reconciliation summary report.
+
+---
+
+# System Requirements
+
+- Windows Operating System
+- Python 3.9.13
+
+---
+
+# Installation
+
+## 1. Install Python 3.9.13
+
+Download Python 3.9.13 from:
+
+https://www.python.org/downloads/release/python-3913/
+
+Verify the installation:
+
+```bash
+python --version
+```
+
+Expected output:
+
+```text
+Python 3.9.13
+```
+
+---
+
+## 2. Install Required Packages
+
+Open Command Prompt in the project folder and run:
+
+```bash
+py -m pip install -r requirements.txt
+```
+
+Wait until all required packages are installed successfully.
+
+---
+
+# Folder Structure
+
+```text
+PROJECT
+│
+├── DATA
+├── PROGRESS
+├── RESULT
+├── requirements.txt
+├── run_reconciliation.bat
+└── RECONCILIATION_DATATEAM.py
+```
+
+## DATA
+
+Contains source files used by the reconciliation process.
+
+```text
+DATA/
+```
+
+Example:
+
+```text
+SAP files
+SATU files
+```
+
+---
+
+## PROGRESS
+
+Contains intermediate files generated during processing.
+
+```text
+PROGRESS/
+```
+
+Example:
+
+```text
+RECONCILIATION-SAP-SATU.xlsx
+DATA-ATGM.xlsx
+```
+
+---
+
+## RESULT
+
+Contains final output files.
+
+```text
+RESULT/
+```
+
+Example:
+
+```text
+SUMMARY-RECONCILIATION-ATGM-SATU.xlsx
+```
+
+---
+
+# Running the Application
+
+To execute the reconciliation process:
+
+Double-click:
+
+```text
+run_reconciliation.bat
+```
+
+Alternatively, run from Command Prompt:
+
+```bash
+run_reconciliation.bat
+```
+
+---
+
+# Process Flow
+
+The application performs the following steps:
+
+1. Load SAP and SATU files from the DATA folder.
+2. Perform SAP-SATU reconciliation.
+3. Save reconciliation results to the PROGRESS folder.
+4. Validate the four reconciliation checks.
+5. Generate ATGM data from valid reconciliation records.
+6. Create the ATGM Daily Sale Price sheet.
+7. Validate inbound shipment data.
+8. Create the Inbound sheet.
+9. Update SATU files using ATGM pricing data and perform additional validation.
+10. Generate the Summary sheet.
+11. Create the final report in the RESULT folder.
+
+---
+
+# Validation Failure
+
+If validation fails, the process will stop automatically.
+
+Example message:
+
+```text
+Validation failed.
+
+Check:
+PROGRESS/RECONCILIATION-SAP-SATU.xlsx
+```
+
+Review the file above, correct the discrepancies, and run the process again.
+
+---
+
+# Output Files
+
+## Reconciliation Result
+
+```text
+PROGRESS/RECONCILIATION-SAP-SATU.xlsx
+```
+
+Contains SAP-SATU reconciliation results and validation checks.
+
+---
+
+## ATGM Data
+
+```text
+PROGRESS/DATA-ATGM.xlsx
+```
+
+Contains validated ATGM records used in further processing.
+
+---
+
+## Final Summary Report
+
+```text
+RESULT/SUMMARY-RECONCILIATION-ATGM-SATU.xlsx
+```
+
+Contains:
+
+- Reconciliation Summary
+- ATGM Daily Sale Price
+- Inbound Validation
+- Final Reconciliation Result
+
+---
+
+# Troubleshooting
+
+## Python Not Found
+
+Verify Python installation:
+
+```bash
+python --version
+```
+
+If Python is not recognized, reinstall Python and ensure "Add Python to PATH" is selected during installation.
+
+---
+
+## Missing Package Error
+
+Install all required libraries:
+
+```bash
+pip install -r requirements.txt
+```
+
+---
+
+## Validation Failed
+
+Review:
+
+```text
+PROGRESS/RECONCILIATION-SAP-SATU.xlsx
+```
+
+Correct the records marked as FALSE and rerun the application.
+
+---
+
+# Support
+
+If any issues are encountered during execution, review the generated log files and validation output in the PROGRESS folder.
+
+---
+
+Version: 1.0
+Python Version: 3.9.13

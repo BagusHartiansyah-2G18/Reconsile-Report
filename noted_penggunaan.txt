@@ -1,0 +1,20 @@
+1. membaca file SAP SATU di folder DATA
+	. nama file sap dan satu baiknya seperti ini SAP_2_june_2026
+	. penulisan bulan dalam Bahasa inggris
+2. melakukan reconsile SAP SATU
+	. kolom yang digunakan untuk pencocokan adalah 
+		Check 1 (Order Num)
+			SAP.C  = SATU.H
+		Check 2 (Check Name)
+			SAP.K  = SATU.C
+		Check 3 (Check Quantity)
+			SAP.AI = SATU.K
+		Check 4 (Check Price)
+			SAP.AG = SATU.N
+	. kolom file satu yang di ambil hanya sampai kolom P
+3. DATA ATGM hasil reconsile TRUE difolder progres
+4. inbound - ship bisa ditambahkan di folder progres dengan nama file summary inbound
+5. hasil dan log berada difolder result
+6. folder dan file yang tidak boleh dihapus atau direname
+	. Folder DATA,PROGRESS dan RESULT
+	. File 00.format dan SUMMARY_INBOUND
