@@ -189,6 +189,8 @@ def readFile2data(folder_path):
     result = {}
 
     for file in Path(folder_path).glob("*.xlsx"): 
+        if file.name.startswith("~$"):
+            continue
         wb = load_workbook(file)
 
         sheets = {}

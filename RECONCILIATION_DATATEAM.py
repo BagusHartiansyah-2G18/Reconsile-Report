@@ -221,6 +221,91 @@ def inboundShipmen(wsInboundP):
             #end
 
 
+def clean_buyer_name(val):
+    """Strip surrounding whitespace and double quotes from buyer names."""
+    if pd.isna(val) or val is None:
+        return val
+    return str(val).strip().strip('"').strip()
+
+
+def sort_sap_dataframe(df):
+    if df is None or df.empty:
+        return df
+    # Kolom C (index 2): Customer Reference / Order Num
+    order_series = df.iloc[:, 2]
+    mask = order_series.notna() & (order_series.astype(str).str.strip() != "")
+    valid_df = df[mask].copy()
+    if valid_df.empty:
+        return valid_df
+
+    # Kolom K (index 10): Sold to Party Name
+    if valid_df.shape[1] > 10:
+        valid_df.iloc[:, 10] = valid_df.iloc[:, 10].apply(clean_buyer_name)
+
+    sort_cols = ["_sort_order"]
+    valid_df["_sort_order"] = valid_df.iloc[:, 2].astype(str)
+
+    if valid_df.shape[1] > 37:
+        valid_df["_sort_qty"] = pd.to_numeric(
+            valid_df.iloc[:, 37].astype(str).str.replace(",", "."), 
+            errors="coerce"
+        ).fillna(0)
+        sort_cols.append("_sort_qty")
+    if valid_df.shape[1] > 35:
+        valid_df["_sort_price"] = pd.to_numeric(
+            valid_df.iloc[:, 35].astype(str).str.replace(",", "."), 
+            errors="coerce"
+        ).fillna(0)
+        sort_cols.append("_sort_price")
+        
+    valid_df = valid_df.sort_values(by=sort_cols).reset_index(drop=True)
+    drop_cols = [c for c in ["_sort_order", "_sort_qty", "_sort_price"] if c in valid_df.columns]
+    return valid_df.drop(columns=drop_cols)
+
+
+def sort_satu_dataframe(df):
+    if df is None or len(df) <= 3:
+        return df
+    meta = df.iloc[:3].copy()
+    data_rows = df.iloc[3:].copy()
+    
+    # Kolom H (index 7): Order Num
+    order_series = data_rows.iloc[:, 7]
+    mask = order_series.notna() & (order_series.astype(str).str.strip() != "")
+    data_rows = data_rows[mask].copy()
+    if data_rows.empty:
+        return pd.concat([meta, data_rows], ignore_index=True)
+
+    # Kolom C (index 2): Buyer Name
+    if data_rows.shape[1] > 2:
+        data_rows.iloc[:, 2] = data_rows.iloc[:, 2].apply(clean_buyer_name)
+
+    sort_cols = ["_sort_order"]
+    data_rows["_sort_order"] = data_rows.iloc[:, 7].astype(str)
+
+    # Kolom K (index 10): Gramation
+    if data_rows.shape[1] > 10:
+        data_rows["_sort_gram"] = pd.to_numeric(
+            data_rows.iloc[:, 10].astype(str).str.replace(",", "."), 
+            errors="coerce"
+        ).fillna(0)
+        sort_cols.append("_sort_gram")
+
+    # Kolom N (index 13): Price
+    if data_rows.shape[1] > 13:
+        data_rows["_sort_price"] = pd.to_numeric(
+            data_rows.iloc[:, 13].astype(str).str.replace(",", "."), 
+            errors="coerce"
+        ).fillna(0)
+        sort_cols.append("_sort_price")
+        
+    data_rows = data_rows.sort_values(by=sort_cols).reset_index(drop=True)
+    drop_cols = [c for c in ["_sort_order", "_sort_gram", "_sort_price"] if c in data_rows.columns]
+    data_rows = data_rows.drop(columns=drop_cols)
+    
+    return pd.concat([meta, data_rows], ignore_index=True)
+
+
 def generateSapSatu(sheetFormat, data, attr,pusat):
 
     nmSatuFile = attr[0]
@@ -626,9 +711,11 @@ for nmSap, dSap in sortNamaFile(dsap):
 
     indS = [0,2] # A1
     indE = [44] # AR kolomnya 
+    sapData = sort_sap_dataframe(sapData)
     generateSapSatu("SAP",sapData,[nmSap.replace(".XLSX",""),indS,indE,[],startIndexFile],True)
     indS = [0,5] # A5
     indE = [44] # AR kolomnya
+    dSatu = sort_satu_dataframe(dSatu)
     generateSapSatu("SATU",dSatu,[nmSatuFile.replace(".XLSX",""),indS,indE,[],startIndexFile],True)
     startIndexFile+=1
 
