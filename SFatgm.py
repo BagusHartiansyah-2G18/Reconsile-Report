@@ -56,9 +56,11 @@ def Catgm_daily(sheets):
     ]
     nmATGM ="'ATGM DAILY SALE PRICE'!"
     
-    MASTER_GRAMS = sorted(sheets["GRAMATION"].dropna().unique())
-    # MASTER_GRAMS = ["0.5", "1", "2", "5", "10", "20", "50", "100"]
-    MASTER_GRAMS = [0.5, 1, 2, 5, 10, 20, 50, 100]
+    MASTER_GRAMS = sorted(
+        pd.to_numeric(sheets["GRAMATION"], errors="coerce")
+        .dropna()
+        .unique()
+    )
 
 
     for gram in MASTER_GRAMS:

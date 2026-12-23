@@ -1,5 +1,7 @@
 
 import pandas as pd
+from copy import copy
+from openpyxl.formula.translate import Translator
 
 from sf import readFile2data,log, addSaveExcell,splitRespData,createExcell,Catgm_daily,col_to_excel,copy_sheet_to_workbook,inbound,getSheetByName,sortNamaFile,loadAndDeleteSheet,loadAndRenameSheet,reValueInbound,copy_cell_full,getTotalPerRewData,copy_range_with_style,reorder_sheets,save_sheet_as_workbook,loadFileValues,txt,eval_formula_check,create_excel_from_dict,split_and_rename_excel,copy_excel_with_datetime
 from datetime import datetime
@@ -26,25 +28,78 @@ def createATGM(df_final):
     valToz = wsFAtgm["E1"].value 
 
     
-    kondisi = 7
-    nexts = False
-    nrow =1 
-    
     df_final = df_final[
         df_final.apply(lambda row: sum(v is None for v in row) <= min(len(row) - 2, 5), axis=1)
     ]
-    nrow =0 
+    rows_per_section = 7
+    if len(df_final) % rows_per_section != 0:
+        raise ValueError(
+            f"ATGM rows do not form complete {rows_per_section}-row gram sections."
+        )
+
+    section_count = len(df_final) // rows_per_section
+    gram_values = []
+    for section_idx in range(section_count):
+        gram_row = df_final.iloc[section_idx * rows_per_section + 1, 1:]
+        section_grams = pd.to_numeric(gram_row, errors="coerce").dropna().unique()
+        if len(section_grams) != 1:
+            raise ValueError(
+                f"ATGM section {section_idx + 1} must contain exactly one gram value."
+            )
+        gram_values.append(float(section_grams[0]))
+
+    template_title_rows = sorted(
+        merged_range.min_row
+        for merged_range in wsFAtgm.merged_cells.ranges
+        if merged_range.min_col == 1 and merged_range.max_col == 2
+    )
+    if not template_title_rows:
+        raise ValueError("ATGM template has no merged gram section headers.")
+
+    template_section_count = len(template_title_rows)
     tampInd=0
     for idx, row in enumerate(df_final.itertuples(index=False)):
-        # if idx <1:
-        #         continue   
-        indList = [0,7,14,21,28,35,42,49]
-        indlistp = [2,4,6,8,10,12,14,16]
         for col_idx, value in enumerate(row):
             if col_idx<1:
                 continue
-            if(idx in indList and col_idx==1): 
-                nrow=indlistp[indList.index(idx)]
+            if idx % rows_per_section == 0 and col_idx == 1:
+                section_idx = idx // rows_per_section
+                title_row = 1 + 9 * section_idx
+                nrow = 2 + 2 * section_idx
+                gram = gram_values[section_idx]
+                title = f"{gram:g} Grams (Transactions)"
+
+                if section_idx < template_section_count:
+                    wsFAtgm[f"A{title_row}"] = title
+                else:
+                    source_title_row = template_title_rows[-1]
+                    copy_cell_full(
+                        wsFAtgm,
+                        f"A{source_title_row}",
+                        f"A{title_row}",
+                        title
+                    )
+                    wsFAtgm.merge_cells(
+                        start_row=title_row,
+                        start_column=1,
+                        end_row=title_row,
+                        end_column=2
+                    )
+                    wsFAtgm.row_dimensions[title_row].height = (
+                        wsFAtgm.row_dimensions[source_title_row].height
+                    )
+                    for row_offset in range(1, rows_per_section + 1):
+                        wsFAtgm.row_dimensions[title_row + row_offset].height = (
+                            wsFAtgm.row_dimensions[source_title_row + row_offset].height
+                        )
+                        source_label = f"A{source_title_row + row_offset}"
+                        target_label = f"A{title_row + row_offset}"
+                        copy_cell_full(
+                            wsFAtgm,
+                            source_label,
+                            target_label,
+                            wsFAtgm[source_label].value
+                        )
             # log([f"{col_to_excel(col_idx)}{idx+nrow}",value])
             
             barisTarget = idx+nrow
@@ -52,7 +107,11 @@ def createATGM(df_final):
             colomTotal = col_to_excel(col_idx+1)
             colomAverage = col_to_excel(col_idx+2)
             target = f"{colomTarget}{barisTarget}"
-            source = f"{col_to_excel(col_idx-1)}{barisTarget}"
+            section_idx = idx // rows_per_section
+            source_row = barisTarget
+            if section_idx >= template_section_count:
+                source_row = template_title_rows[-1] + 1 + (idx % rows_per_section)
+            source = f"{col_to_excel(col_idx-1)}{source_row}"
 
             copy_cell_full(
                 wsFAtgm,
@@ -62,7 +121,7 @@ def createATGM(df_final):
             )
 
             if(col_idx == (len(row)-1)): 
-                if(idx in indList):
+                if idx % rows_per_section == 0:
                     copy_cell_full(
                         wsFAtgm,
                         source,
@@ -81,7 +140,7 @@ def createATGM(df_final):
                         wsFAtgm,
                         source,
                         f"{colomTotal}{barisTarget}",
-                        getTotalPerRewData(barisTarget,"B",colomTarget,("AVERAGE" if tampInd > 0 and tampInd < 2 else "SUM"))
+                        getTotalPerRewData(barisTarget, colomTarget, "B", ("AVERAGE" if tampInd > 0 and tampInd < 2 else "SUM"))
                     )
                     tampInd-=1
                     colomSummary = col_to_excel(col_idx + 2)
@@ -91,20 +150,336 @@ def createATGM(df_final):
                         f"{colomSummary}{barisTarget}",
                         getTotalPerRewData(
                             barisTarget,
-                            "B",
                             colomTarget,
+                            "B",
                             "AVERAGE"
                         )
                     )
              # wsFAtgm[f"{col_to_excel(col_idx)}{idx+nrow}"]=value
         # break
+
+    for section_idx in range(section_count, template_section_count):
+        title_row = template_title_rows[section_idx]
+        wsFAtgm[f"A{title_row}"] = None
+        for row_num in range(title_row + 1, title_row + 8):
+            for col_num in range(1, wsFAtgm.max_column + 1):
+                wsFAtgm.cell(row=row_num, column=col_num).value = None
  
+def align_inbound_grams(ws, grams, sync_detail_table):
+    gram_header_rows = [
+        row_num
+        for row_num in range(1, ws.max_row + 1)
+        if str(ws.cell(row_num, 2).value or "").strip().lower() == "gold weight (gram)"
+    ]
+    if len(gram_header_rows) < 2:
+        raise ValueError(f"{ws.title} is missing one of its gram table headers.")
+
+    main_header_row, detail_header_row = gram_header_rows[:2]
+    main_total_row = next(
+        (
+            row_num
+            for row_num in range(main_header_row + 1, detail_header_row)
+            if str(ws.cell(row_num, 2).value or "").strip().upper() == "TOTAL"
+        ),
+        None
+    )
+    if main_total_row is None:
+        raise ValueError(f"{ws.title} is missing the main gram total row.")
+
+    main_start_row = main_header_row + 2
+    main_gram_rows = {
+        float(ws.cell(row_num, 2).value): row_num
+        for row_num in range(main_start_row, main_total_row)
+        if isinstance(ws.cell(row_num, 2).value, (int, float))
+    }
+    if not main_gram_rows:
+        raise ValueError(f"{ws.title} has no numeric grams in its main table.")
+
+    missing_inbound_grams = sorted(set(grams) - set(main_gram_rows))
+    if missing_inbound_grams:
+        print(
+            "INFO: Gram berikut tidak ditemukan pada input INBOUND dan ditambahkan "
+            f"dengan nilai awal 0: {missing_inbound_grams}"
+        )
+
+    def snapshot_row(row_num):
+        return [
+            {
+                "value": ws.cell(row_num, col_num).value,
+                "style": copy(ws.cell(row_num, col_num)._style),
+            }
+            for col_num in range(2, ws.max_column + 1)
+        ]
+
+    main_snapshots = {
+        gram: snapshot_row(row_num)
+        for gram, row_num in main_gram_rows.items()
+    }
+    main_style = main_snapshots[next(iter(main_snapshots))]
+    main_total_snapshot = snapshot_row(main_total_row)
+
+    normalized_grams = sorted({float(gram) for gram in grams})
+    new_main_total_row = main_start_row + len(normalized_grams)
+    if new_main_total_row >= detail_header_row:
+        rows_to_insert = new_main_total_row - detail_header_row + 1
+        ws.insert_rows(detail_header_row, rows_to_insert)
+        detail_header_row += rows_to_insert
+
+    main_row_by_gram = {}
+    for idx, gram in enumerate(normalized_grams):
+        target_row = main_start_row + idx
+        source_row = main_gram_rows.get(gram)
+        source_snapshot = main_snapshots.get(gram, main_style)
+        main_row_by_gram[gram] = target_row
+        ws.row_dimensions[target_row].height = (
+            ws.row_dimensions[source_row].height if source_row else ws.row_dimensions[main_start_row].height
+        )
+        ws.cell(target_row, 2)._style = copy(source_snapshot[0]["style"])
+        ws.cell(target_row, 2).value = gram
+
+        for col_num, snapshot in enumerate(source_snapshot, start=2):
+            if col_num == 2:
+                continue
+            cell = ws.cell(target_row, col_num)
+            cell._style = copy(snapshot["style"])
+            value = snapshot["value"]
+            if isinstance(value, str) and value.startswith("="):
+                value = value.replace("'INBOUND'!", "").replace("INBOUND!", "")
+                origin_row = source_row if source_row else next(iter(main_gram_rows.values()))
+                origin = ws.cell(origin_row, col_num).coordinate
+                value = Translator(value, origin=origin).translate_formula(cell.coordinate)
+            elif source_row is None and isinstance(value, (int, float)):
+                value = 0
+            cell.value = value
+
+    new_main_total_row = main_start_row + len(normalized_grams)
+    for col_num, snapshot in enumerate(main_total_snapshot, start=2):
+        cell = ws.cell(new_main_total_row, col_num)
+        cell._style = copy(snapshot["style"])
+        value = snapshot["value"]
+        if col_num == 2:
+            cell.value = value or "TOTAL"
+        elif isinstance(value, str) and value.startswith("="):
+            letter = col_to_excel(col_num - 1)
+            cell.value = f"=SUM({letter}{main_start_row}:{letter}{new_main_total_row - 1})"
+        else:
+            cell.value = value
+
+    for row_num in range(new_main_total_row + 1, max(main_total_row, new_main_total_row) + 1):
+        if row_num == detail_header_row:
+            continue
+        for col_num in range(2, ws.max_column + 1):
+            ws.cell(row_num, col_num).value = None
+
+    if not sync_detail_table:
+        return main_row_by_gram
+
+    detail_header_row = next(
+        (
+            row_num
+            for row_num in range(main_header_row + 1, ws.max_row + 1)
+            if str(ws.cell(row_num, 2).value or "").strip().lower() == "gold weight (gram)"
+            and row_num != main_header_row
+        ),
+        None
+    )
+    if detail_header_row is None:
+        raise ValueError(f"{ws.title} is missing its second gram table header.")
+    detail_total_row = next(
+        (
+            row_num
+            for row_num in range(detail_header_row + 1, ws.max_row + 1)
+            if str(ws.cell(row_num, 2).value or "").strip().upper() == "TOTAL (GRAM)"
+        ),
+        None
+    )
+    detail_kg_row = next(
+        (
+            row_num
+            for row_num in range(detail_header_row + 1, ws.max_row + 1)
+            if str(ws.cell(row_num, 2).value or "").strip().upper() == "TOTAL (KG)"
+        ),
+        None
+    )
+    if detail_total_row is None or detail_kg_row is None:
+        raise ValueError(f"{ws.title} is missing its detail gram or kilogram total rows.")
+
+    detail_start_row = detail_header_row + 1
+    detail_gram_rows = {
+        float(ws.cell(row_num, 2).value): row_num
+        for row_num in range(detail_start_row, detail_total_row)
+        if isinstance(ws.cell(row_num, 2).value, (int, float))
+    }
+    detail_snapshots = {
+        gram: snapshot_row(row_num)
+        for gram, row_num in detail_gram_rows.items()
+    }
+    detail_style = detail_snapshots[next(iter(detail_snapshots))]
+    total_snapshot = snapshot_row(detail_total_row)
+    kg_snapshot = snapshot_row(detail_kg_row)
+    new_detail_total_row = detail_start_row + len(normalized_grams)
+    new_detail_kg_row = new_detail_total_row + 1
+
+    rows_below_kg = [
+        row_num
+        for row_num in range(detail_kg_row + 1, ws.max_row + 1)
+        if any(ws.cell(row_num, col_num).value is not None for col_num in range(2, ws.max_column + 1))
+    ]
+    if new_detail_kg_row > detail_kg_row and rows_below_kg:
+        ws.insert_rows(detail_kg_row + 1, new_detail_kg_row - detail_kg_row)
+        new_detail_total_row += new_detail_kg_row - detail_kg_row
+        new_detail_kg_row += new_detail_kg_row - detail_kg_row
+
+    detail_value_cols = []
+    for col_num in range(3, ws.max_column + 1):
+        if ws.cell(detail_header_row, col_num).value is None:
+            break
+        detail_value_cols.append(col_num)
+
+    for idx, gram in enumerate(normalized_grams):
+        target_row = detail_start_row + idx
+        source_row = detail_gram_rows.get(gram)
+        source_snapshot = detail_snapshots.get(gram, detail_style)
+        ws.cell(target_row, 2)._style = copy(source_snapshot[0]["style"])
+        ws.cell(target_row, 2).value = gram
+        for col_num in range(3, ws.max_column + 1):
+            snapshot = source_snapshot[col_num - 2]
+            cell = ws.cell(target_row, col_num)
+            cell._style = copy(snapshot["style"])
+            if col_num in detail_value_cols:
+                main_row = main_row_by_gram[gram]
+                letter = col_to_excel(col_num - 1)
+                cell.value = f"={letter}{main_row}*B{target_row}"
+            else:
+                cell.value = None
+
+    last_detail_row = detail_start_row + len(normalized_grams) - 1
+    for col_num in range(2, ws.max_column + 1):
+        cell = ws.cell(last_detail_row, col_num)
+        if col_num == 2:
+            continue
+        if col_num not in detail_value_cols:
+            cell.value = "TOTAL" if col_num == len(detail_value_cols) + 3 else None
+
+    for col_num, snapshot in enumerate(total_snapshot, start=2):
+        cell = ws.cell(new_detail_total_row, col_num)
+        cell._style = copy(snapshot["style"])
+        if col_num == 2:
+            cell.value = "TOTAL (gram)"
+        elif col_num in detail_value_cols:
+            letter = col_to_excel(col_num - 1)
+            cell.value = f"=SUM({letter}{detail_start_row}:{letter}{last_detail_row})"
+        elif col_num == len(detail_value_cols) + 3:
+            first_col = col_to_excel(2)
+            last_col = col_to_excel(len(detail_value_cols) + 1)
+            cell.value = f"=SUM({first_col}{new_detail_total_row}:{last_col}{new_detail_total_row})"
+        else:
+            cell.value = None
+
+    for col_num, snapshot in enumerate(kg_snapshot, start=2):
+        cell = ws.cell(new_detail_kg_row, col_num)
+        cell._style = copy(snapshot["style"])
+        if col_num == 2:
+            cell.value = "TOTAL (kg)"
+        elif col_num in detail_value_cols:
+            letter = col_to_excel(col_num - 1)
+            cell.value = f"={letter}{new_detail_total_row}/1000"
+        elif col_num == len(detail_value_cols) + 3:
+            first_col = col_to_excel(2)
+            last_col = col_to_excel(len(detail_value_cols) + 1)
+            cell.value = f"=SUM({first_col}{new_detail_kg_row}:{last_col}{new_detail_kg_row})"
+        else:
+            cell.value = None
+    for row_num in range(new_detail_kg_row + 1, max(detail_kg_row, new_detail_kg_row) + 1):
+        for col_num in range(2, ws.max_column + 1):
+            ws.cell(row_num, col_num).value = None
+    return main_row_by_gram
+
+
 def inboundShipmen(wsInboundP):
-    cols =2 #C
-    row  =18
-    rowASA  =33  
+    cols = 2
+    main_total_row = next(
+        (
+            row_num
+            for row_num in range(1, wsInboundP.max_row + 1)
+            if str(wsInboundP.cell(row_num, 2).value or "").strip().upper() == "TOTAL"
+        ),
+        None
+    )
+    if main_total_row is None:
+        raise ValueError("INBOUNDSHIP worksheet is missing its main gram total row.")
+    main_header_row = next(
+        (
+            row_num
+            for row_num in range(main_total_row + 1, wsInboundP.max_row + 1)
+            if str(wsInboundP.cell(row_num, 2).value or "").strip().lower()
+            == "gold weight (gram)"
+        ),
+        None
+    )
+    if main_header_row is None:
+        raise ValueError("INBOUNDSHIP worksheet is missing its shipment gram header.")
+    row = main_header_row
+    rowASA = row + 15
+    quantity_row = rowASA + 2
+    template_ship_col = cols + 1
+    shipment_date = wsInboundP.cell(rowASA + 1, template_ship_col).value
+    toz_per_kg = wsInboundP.cell(rowASA + 3, template_ship_col).value
+    price_per_toz = wsInboundP.cell(rowASA + 5, template_ship_col).value
+    usd_idr = wsInboundP.cell(rowASA + 7, template_ship_col).value
+    if any(value is None for value in (toz_per_kg, price_per_toz, usd_idr)):
+        raise ValueError("INBOUNDSHIP template is missing conversion, price, or exchange-rate values.")
     start = 0
     startRowDt = 6
+    gram_rows = []
+    for row_num in range(7, wsInboundP.max_row + 1):
+        value = wsInboundP.cell(row_num, 2).value
+        if isinstance(value, str) and value.strip().upper().startswith("TOTAL"):
+            break
+        if isinstance(value, (int, float)):
+            gram_rows.append(row_num)
+    gram_count = len(gram_rows)
+    if not gram_count:
+        raise ValueError("INBOUND worksheet has no numeric gram rows.")
+
+    total_row = row + gram_count + 1
+    kg_row = total_row + 1
+    max_data_row = row + 8
+    template_total_row = row + 9
+    template_kg_row = row + 10
+    total_label = wsInboundP.cell(template_total_row, cols).value
+    kg_label = wsInboundP.cell(template_kg_row, cols).value
+    if not total_label or not kg_label:
+        raise ValueError("INBOUNDSHIP template is missing its gram or kilogram total labels.")
+    if kg_row != template_kg_row:
+        for col_num in range(2, wsInboundP.max_column + 1):
+            copy_cell_full(
+                wsInboundP,
+                f"{col_to_excel(col_num - 1)}{template_kg_row}",
+                f"{col_to_excel(col_num - 1)}{kg_row}",
+                ""
+            )
+    if total_row != template_total_row:
+        for col_num in range(2, wsInboundP.max_column + 1):
+            copy_cell_full(
+                wsInboundP,
+                f"{col_to_excel(col_num - 1)}{template_total_row}",
+                f"{col_to_excel(col_num - 1)}{total_row}",
+                ""
+            )
+    if gram_count > 8:
+        for idx in range(gram_count - 1, 7, -1):
+            target_row = row + 1 + idx
+            for col_num in range(2, wsInboundP.max_column + 1):
+                copy_cell_full(
+                    wsInboundP,
+                    f"{col_to_excel(col_num - 1)}{max_data_row}",
+                    f"{col_to_excel(col_num - 1)}{target_row}",
+                    ""
+                )
+    wsInboundP.cell(total_row, cols, total_label)
+    wsInboundP.cell(kg_row, cols, kg_label)
+
     for idx, ship_name in ships.items(): 
         source = f"{col_to_excel(cols)}{row}"
         target = f"{col_to_excel(cols+start)}{row}" 
@@ -114,8 +489,7 @@ def inboundShipmen(wsInboundP):
             target,
             ship_name
         )
-        
-        #Shipment (ASA-AMNT)
+
         source = f"{col_to_excel(cols)}{rowASA}"
         target = f"{col_to_excel(cols+start)}{rowASA}" 
         copy_cell_full(
@@ -124,58 +498,58 @@ def inboundShipmen(wsInboundP):
             target,
             ship_name
         )
-        #end
+        ship_col = cols + start
+        ship_letter = col_to_excel(ship_col)
+        shipment_values = {
+            rowASA + 1: shipment_date if start == 0 else None,
+            quantity_row: f"={ship_letter}{kg_row}",
+            rowASA + 3: toz_per_kg,
+            rowASA + 4: f"=ROUND({ship_letter}{quantity_row}*{ship_letter}{rowASA + 3},3)",
+            rowASA + 5: price_per_toz,
+            rowASA + 6: f"=ROUND({ship_letter}{rowASA + 4}*{ship_letter}{rowASA + 5},2)",
+            rowASA + 7: usd_idr,
+            rowASA + 8: f"={ship_letter}{rowASA + 6}*{ship_letter}{rowASA + 7}",
+        }
+        for detail_row, value in shipment_values.items():
+            copy_cell_full(
+                wsInboundP,
+                f"{col_to_excel(template_ship_col)}{detail_row}",
+                f"{ship_letter}{detail_row}",
+                value
+            )
+        for gram_idx, source_row in enumerate(gram_rows):
+            detail_row = row + 1 + gram_idx
+            wsInboundP.cell(detail_row, 2).value = wsInboundP.cell(source_row, 2).value
+            source = f"{col_to_excel(cols)}{detail_row}"
+            target = f"{col_to_excel(cols+start)}{detail_row}"
+            copy_cell_full(
+                wsInboundP,
+                source,
+                target,
+                f"={col_to_excel(idx)}{source_row}*{col_to_excel(cols-1)}{detail_row}"
+            )
 
-        
-        for ilop in range(1,11): 
-            if(ilop<10):
-                source = f"{col_to_excel(cols)}{row+ilop}"
-                target = f"{col_to_excel(cols+start)}{row+ilop}"
-                copy_cell_full(
-                    wsInboundP,
-                    source,
-                    target,
-                    f"={col_to_excel(idx)}{startRowDt+ilop} *{col_to_excel(cols-1)}{row+ilop}"
-                )
-
-            if ilop <9:
-                #Shipment (ASA-AMNT) 
-                min1 = rowASA+ilop -1
-                min2 = rowASA+ilop -2
-                dvalues = [
-                    "",f"={col_to_excel(cols+start)}{row+10}","32.148",
-                    f"=ROUND({col_to_excel(cols+start)}{min2}*{col_to_excel(cols+start)}{min1},3)","4496.95",f"=ROUND({col_to_excel(cols+start)}{min1}*{col_to_excel(cols+start)}{min2},2)",
-                    "17931",f"={col_to_excel(cols+start)}{min1}*{col_to_excel(cols+start)}{min2}"
-                ]
-                # values =  
-                source = f"{col_to_excel(cols)}{rowASA+ilop}"
-                target = f"{col_to_excel(cols+start)}{rowASA+ilop}" 
-                copy_cell_full(
-                    wsInboundP,
-                    source,
-                    target,
-                    dvalues[ilop-1]
-                )
-                #end
-            
-
-
-        source = f"{col_to_excel(cols)}{row+9}"
-        target = f"{col_to_excel(cols+start)}{row+9}" 
-        
+        source = f"{col_to_excel(cols)}{total_row}"
+        target = f"{col_to_excel(cols+start)}{total_row}"
         copy_cell_full(
             wsInboundP,
             source,
             target,
-            f"=SUM({col_to_excel(cols+start)}{row+1}:{col_to_excel(cols+start)}{row+8})"
+            f"=SUM({col_to_excel(cols+start)}{row+1}:{col_to_excel(cols+start)}{total_row-1})"
         )
-        target = f"{col_to_excel(cols+start)}{row+10}" 
+
+        target = f"{col_to_excel(cols+start)}{kg_row}"
         copy_cell_full(
             wsInboundP,
-            source,
+            f"{col_to_excel(cols)}{kg_row}",
             target,
-            f"={col_to_excel(cols+start)}{row+9}/1000"
+            f"={col_to_excel(cols+start)}{total_row}/1000"
         )
+
+        for row_num in range(kg_row + 1, template_kg_row + 1):
+            for col_num in range(cols, wsInboundP.max_column + 1):
+                wsInboundP.cell(row=row_num, column=col_num).value = None
+
         start+=1
 
         if(start == len(ships)):
@@ -198,7 +572,7 @@ def inboundShipmen(wsInboundP):
                 "Total"
             )
             #end
-            rows =row+9
+            rows = total_row
             source = f"{col_to_excel(cols)}{rows}"
             target = f"{col_to_excel(cols+start)}{rows}" 
             copy_cell_full(
@@ -207,8 +581,20 @@ def inboundShipmen(wsInboundP):
                 target,
                 f"=sum({col_to_excel(cols)}{rows} : {col_to_excel(cols+start-1)}{rows})"
             )
+            target = f"{col_to_excel(cols+start)}{kg_row}"
+            copy_cell_full(
+                wsInboundP,
+                f"{col_to_excel(cols)}{kg_row}",
+                target,
+                f"=SUM({col_to_excel(cols)}{kg_row}:{col_to_excel(cols+start-1)}{kg_row})"
+            )
+            copy_cell_full(
+                wsInboundP,
+                f"{col_to_excel(cols)}{quantity_row}",
+                f"{col_to_excel(cols+start)}{quantity_row}",
+                f"=SUM({col_to_excel(cols)}{quantity_row}:{col_to_excel(cols+start-1)}{quantity_row})"
+            )
         
-            #Shipment (ASA-AMNT)
             rows =rowASA+8
             source = f"{col_to_excel(cols)}{rows}"
             target = f"{col_to_excel(cols+start)}{rows}" 
@@ -218,7 +604,6 @@ def inboundShipmen(wsInboundP):
                 target,
                 f"=sum({col_to_excel(cols)}{rows} : {col_to_excel(cols+start-1)}{rows})"
             )
-            #end
 
 
 def clean_buyer_name(val):
@@ -349,8 +734,6 @@ def generateSapSatu(sheetFormat, data, attr,pusat):
     ]
 
     dins = [2, 5]
-    atgmBaris = [3,11,19,27,35,43,51,59]
-    atgmStart = 1
 
 
     dt = data.values
@@ -411,13 +794,24 @@ def generateSapSatu(sheetFormat, data, attr,pusat):
                 if pusat :
                     dsiteColCheck = dvalueChecked[1]
                 
-                for ilop in range(0,len(atgmBaris)):  
+                try:
+                    atgm_values = atgmd[indTglFile+1]
+                except (IndexError, KeyError, TypeError) as e:
+                    log([
+                        "Err",
+                        "data atgm tidak sesuai dengan tgl SAP SATU",
+                        str(e),
+                        f"indTglFile+1={indTglFile+1}"
+                    ])
+                    atgm_values = []
+
+                for ilop, atgm_row in enumerate(range(3, len(atgm_values), 8)):
                     log(["Bagus H",atgmd,indTglFile,ilop])
                     
                     try:
                         new_ws[ #Price
                             f"{col_to_excel(target_col)}{excel_row+ilop}"
-                        ] = atgmd[indTglFile+1][atgmBaris[ilop]]
+                        ] = atgm_values[atgm_row]
                     
                     except Exception as e:
                         log([
@@ -425,47 +819,435 @@ def generateSapSatu(sheetFormat, data, attr,pusat):
                             "data atgm tidak sesuai dengan tgl SAP SATU",
                             str(e),
                             f"indTglFile+1={indTglFile+1}",
-                            f"atgmBaris={atgmBaris[ilop]}"
+                            f"atgmBaris={atgm_row}"
                         ]) 
         # break
     # save_sheet_as_workbook(sheet=new_ws,filename=f"./data/ok-{nmSatuFile}.xlsx") 
     return []
 
-def generateSummary(datgm): 
-    summary = "SUMMARYNOTSHIP"
-    dstart = [14,5, 8]  #15 = o, o5 dan o8
-    if shipmen:
-        summary = "SUMMARYSHIP"
-        dstart = [14,5, 8]
+def configure_satu_gram_summary(ws, grams):
+    gram_col = next(
+        (cell.column for cell in ws[4] if str(cell.value).strip().lower() == "gram"),
+        None
+    )
+    type_col = next(
+        (cell.column for cell in ws[4] if str(cell.value).strip().lower() == "type"),
+        None
+    )
+    data_price_col = next(
+        (
+            cell.column
+            for cell in ws[4][:type_col - 1] if str(cell.value).strip().lower() == "price"
+        ),
+        None
+    )
+    if None in (gram_col, type_col, data_price_col) or data_price_col < gram_col:
+        raise ValueError(f"{ws.title} is missing the Gram, Type, or Price column.")
 
-    ws_template = wbFormat[summary]
+    count_col = type_col + 1
+    sale_col = type_col + 2
+    lookup_col = type_col - 1
+    old_total_row = next(
+        (
+            row_num
+            for row_num in range(5, ws.max_row + 1)
+            if str(ws.cell(row_num, type_col).value).strip().upper() == "TOTAL"
+        ),
+        None
+    )
+    old_check_row = next(
+        (
+            row_num
+            for row_num in range(5, ws.max_row + 1)
+            if str(ws.cell(row_num, type_col).value).strip().lower() == "check price"
+        ),
+        None
+    )
+    if old_total_row is None or old_check_row is None:
+        raise ValueError(f"{ws.title} is missing its gram total or price check section.")
+
+    first_gram_row = 5
+    total_row = first_gram_row + len(grams)
+    check_header_row = max(old_check_row, total_row + 2)
+    old_gram_count = old_total_row - first_gram_row
+
+    if check_header_row != old_check_row:
+        for row_offset in range(1, old_gram_count + 1):
+            source_row = old_check_row + row_offset
+            target_row = check_header_row + row_offset
+            for col_num in (lookup_col, type_col):
+                copy_cell_full(
+                    ws,
+                    f"{col_to_excel(col_num - 1)}{source_row}",
+                    f"{col_to_excel(col_num - 1)}{target_row}",
+                    ""
+                )
+        for col_num in (lookup_col, type_col):
+            copy_cell_full(
+                ws,
+                f"{col_to_excel(col_num - 1)}{old_check_row}",
+                f"{col_to_excel(col_num - 1)}{check_header_row}",
+                ""
+            )
+            ws.cell(old_check_row, col_num).value = None
+
+    style_row = old_total_row - 1
+    if total_row != old_total_row:
+        for col_num in range(type_col, sale_col + 1):
+            copy_cell_full(
+            ws,
+            f"{col_to_excel(col_num - 1)}{old_total_row}",
+            f"{col_to_excel(col_num - 1)}{total_row}",
+            ""
+            )
+
+    for idx, gram in enumerate(grams):
+        row_num = first_gram_row + idx
+        if idx >= old_gram_count:
+            for col_num in range(type_col, sale_col + 1):
+                copy_cell_full(
+                    ws,
+                    f"{col_to_excel(col_num - 1)}{style_row}",
+                    f"{col_to_excel(col_num - 1)}{row_num}",
+                    ""
+                )
+        ws.cell(row_num, type_col, gram)
+        ws.cell(row_num, count_col, f"=COUNTIF(${col_to_excel(gram_col - 1)}:${col_to_excel(gram_col - 1)},{gram:g})")
+        ws.cell(row_num, sale_col, f"={col_to_excel(count_col - 1)}{row_num}*{col_to_excel(lookup_col - 1)}{row_num}")
+
+    ws.cell(total_row, type_col, "TOTAL")
+    first_letter = col_to_excel(count_col - 1)
+    last_letter = col_to_excel(count_col - 1)
+    sale_letter = col_to_excel(sale_col - 1)
+    ws.cell(total_row, count_col, f"=SUM({first_letter}{first_gram_row}:{last_letter}{total_row - 1})")
+    ws.cell(total_row, sale_col, f"=SUM({sale_letter}{first_gram_row}:{sale_letter}{total_row - 1})")
+
+    for row_num in range(total_row + 1, old_total_row + 1):
+        for col_num in range(type_col, sale_col + 1):
+            ws.cell(row_num, col_num).value = None
+
+    ws.cell(check_header_row, lookup_col, "Vlook")
+    ws.cell(check_header_row, type_col, "Check Price")
+    lookup_range = (
+        f"${col_to_excel(gram_col - 1)}:${col_to_excel(data_price_col - 1)}"
+    )
+    lookup_index = data_price_col - gram_col + 1
+    for idx, gram in enumerate(grams):
+        source_row = first_gram_row + idx
+        check_row = check_header_row + idx + 1
+        if idx >= old_gram_count:
+            style_check_row = old_check_row + old_gram_count
+            for col_num in (lookup_col, type_col):
+                copy_cell_full(
+                    ws,
+                    f"{col_to_excel(col_num - 1)}{style_check_row}",
+                    f"{col_to_excel(col_num - 1)}{check_row}",
+                    ""
+                )
+        ws.cell(
+            check_row,
+            lookup_col,
+            f"=VLOOKUP({col_to_excel(type_col - 1)}{source_row},{lookup_range},{lookup_index},FALSE)"
+        )
+        ws.cell(
+            check_row,
+            type_col,
+            f"={col_to_excel(lookup_col - 1)}{check_row}={col_to_excel(lookup_col - 1)}{source_row}"
+        )
+
+    for row_num in range(check_header_row + len(grams) + 1, ws.max_row + 1):
+        if row_num <= total_row:
+            continue
+        for col_num in (lookup_col, type_col):
+            ws.cell(row_num, col_num).value = None
+
+
+def generateSummary(datgm, grams):
+    summary_name = "SUMMARYSHIP" if shipmen else "SUMMARYNOTSHIP"
+    ws_template = wbFormat[summary_name]
     summary = wbFormat.copy_worksheet(ws_template)
     summary.title = "SUMMARY"
+    grams = sorted({float(gram) for gram in grams})
 
-    copy_range_with_style( 
-        ws_src=wbInbound[nmsInbound[0]["sheet_name"]],
+    source_inbound_ws = wbFormat["INBOUND"]
+    gram_col = None
+    expected_sales_col = None
+    for row in source_inbound_ws.iter_rows():
+        for cell in row:
+            label = str(cell.value or "").strip().lower()
+            if label.startswith("gold weight"):
+                gram_col = cell.column
+            elif "expected sales" in label:
+                expected_sales_col = cell.column
+    if gram_col is None or expected_sales_col is None:
+        raise ValueError("INBOUND is missing Gold Weight or Expected Sales columns.")
+
+    inbound_header_row = next(
+        (
+            row_num
+            for row_num in range(1, source_inbound_ws.max_row + 1)
+            if str(source_inbound_ws.cell(row_num, gram_col).value or "").strip().lower()
+            == "gold weight (gram)"
+        ),
+        None
+    )
+    if inbound_header_row is None:
+        raise ValueError("INBOUND is missing its main gram table header.")
+    inbound_total_row = next(
+        (
+            row_num
+            for row_num in range(inbound_header_row + 1, source_inbound_ws.max_row + 1)
+            if str(source_inbound_ws.cell(row_num, gram_col).value or "").strip().upper()
+            == "TOTAL"
+        ),
+        None
+    )
+    if inbound_total_row is None:
+        raise ValueError("INBOUND is missing its main gram total row.")
+
+    inbound_rows = {}
+    for row_num in range(inbound_header_row + 2, inbound_total_row):
+        value = source_inbound_ws.cell(row_num, gram_col).value
+        if isinstance(value, (int, float)):
+            inbound_rows[float(value)] = row_num
+    missing_grams = [gram for gram in grams if gram not in inbound_rows]
+    if missing_grams:
+        raise ValueError(f"INBOUND is missing gram rows: {missing_grams}")
+    copy_end_row = max(17, max(inbound_rows.values()) + 1)
+
+    copy_range_with_style(
+        ws_src=source_inbound_ws,
         ws_dst=summary,
         start_row=5,
-        end_row=17,
+        end_row=copy_end_row,
         target_row=30,
         target_col=2
-
     )
-    
-    if(shipmen):
-        col = len(ships)+2
-        summary[f"D6"]=f"='INBOUND'!{col_to_excel(col)}27"
-        summary[f"D5"]=f"='INBOUND'!{col_to_excel(col)}41"
 
-    sumberDt ="'ATGM DAILY SALE PRICE'!"
-    dkolom = [5,14,23,32,41,50,59,68] #+1
-    for ilop in range(0,len(dkolom)):  
-        summary[
-                f"{col_to_excel(dstart[0]+ilop)}{+dstart[1]}"
-            ] = f"={sumberDt}{col_to_excel(datgm.columns.stop)}{dkolom[ilop]}"
-        summary[
-                f"{col_to_excel(dstart[0]+ilop)}{+dstart[1]+3}"
-            ] = f"={sumberDt}{col_to_excel(datgm.columns.stop)}{dkolom[ilop]+3}"
+    if shipmen:
+        inbound_output_ws = wbFormat["INBOUND"]
+        shipment_header_row = next(
+            (
+                row_num
+                for row_num in range(1, inbound_output_ws.max_row + 1)
+                if str(inbound_output_ws.cell(row_num, 2).value or "").strip().lower()
+                == "gold weight (gram)"
+                and any(
+                    str(cell.value or "").strip().lower() == "total"
+                    for cell in inbound_output_ws[row_num]
+                )
+            ),
+            None
+        )
+        if shipment_header_row is None:
+            raise ValueError("INBOUND is missing the shipment gram header.")
+        shipment_total_col = next(
+            (
+                cell.column
+                for cell in inbound_output_ws[shipment_header_row]
+                if str(cell.value or "").strip().lower() == "total"
+            ),
+            None
+        )
+        total_gram_row = next(
+            (
+                row_num
+                for row_num in range(1, inbound_output_ws.max_row + 1)
+                if str(inbound_output_ws.cell(row_num, 2).value or "").strip().lower()
+                == "total (gram)"
+            ),
+            None
+        )
+        total_value_row = next(
+            (
+                row_num
+                for row_num in range(1, inbound_output_ws.max_row + 1)
+                if str(inbound_output_ws.cell(row_num, 2).value or "").strip().lower()
+                == "total value in idr"
+            ),
+            None
+        )
+        if shipment_total_col is None or total_gram_row is None or total_value_row is None:
+            raise ValueError("INBOUND is missing the shipment total column or total rows.")
+        shipment_total_letter = col_to_excel(shipment_total_col - 1)
+        summary["D6"] = f"='INBOUND'!{shipment_total_letter}{total_gram_row}"
+        summary["D5"] = f"='INBOUND'!{shipment_total_letter}{total_value_row}"
+    else:
+        inbound_output_ws = wbFormat["INBOUND"]
+        total_gram_row = next(
+            (
+                row_num
+                for row_num in range(1, inbound_output_ws.max_row + 1)
+                if str(inbound_output_ws.cell(row_num, 2).value or "").strip().lower()
+                == "total (gram)"
+            ),
+            None
+        )
+        if total_gram_row is None:
+            raise ValueError("INBOUND is missing the total gram row.")
+        total_gram_cell = max(
+            (
+                cell
+                for cell in inbound_output_ws[total_gram_row][2:]
+                if cell.value is not None
+            ),
+            key=lambda cell: cell.column,
+            default=None
+        )
+        if total_gram_cell is None:
+            raise ValueError("INBOUND total gram row has no total value.")
+        summary["D6"] = (
+            f"='INBOUND'!{col_to_excel(total_gram_cell.column - 1)}{total_gram_row}"
+        )
+        summary["D5"] = "=0"
+        summary["D5"].number_format = summary["D5"].number_format.replace('"-"', "0")
+
+    def find_header_column(row_num, label):
+        return next(
+            (
+                cell.column
+                for cell in summary[row_num]
+                if str(cell.value).strip().lower() == label.lower()
+            ),
+            None
+        )
+
+    def write_gram_table(header_row, row_values, value_formulas):
+        label_col = find_header_column(header_row, "Grammation")
+        total_col_template = next(
+            (
+                cell.column
+                for cell in summary[header_row]
+                if str(cell.value).strip().upper() == "TOTAL"
+            ),
+            None
+        )
+        if label_col is None or total_col_template is None:
+            raise ValueError(f"SUMMARY row {header_row} is missing Grammation or TOTAL.")
+
+        first_col = label_col + 1
+        total_col = first_col + len(grams)
+        last_template_gram_col = total_col_template - 1
+        style_gram_col = min(last_template_gram_col, max(first_col, total_col_template - 1))
+        style_total_col = total_col_template
+        if total_col != style_total_col:
+            for row_num in row_values:
+                copy_cell_full(
+                    summary,
+                    f"{col_to_excel(style_total_col - 1)}{row_num}",
+                    f"{col_to_excel(total_col - 1)}{row_num}",
+                    ""
+                )
+        for idx, gram in enumerate(grams):
+            col_num = first_col + idx
+            if col_num > last_template_gram_col:
+                for row_num in row_values:
+                    copy_cell_full(
+                        summary,
+                        f"{col_to_excel(style_gram_col - 1)}{row_num}",
+                        f"{col_to_excel(col_num - 1)}{row_num}",
+                        ""
+                    )
+            col_letter = col_to_excel(col_num - 1)
+            summary.cell(header_row, col_num, gram)
+            for row_num, formula in value_formulas(idx, gram, col_letter).items():
+                summary.cell(row_num, col_num, formula)
+
+        total_letter = col_to_excel(total_col - 1)
+        summary.cell(header_row, total_col, "TOTAL")
+        first_letter = col_to_excel(first_col - 1)
+        last_letter = col_to_excel(first_col + len(grams) - 2)
+        for row_num in row_values:
+            if row_num == header_row:
+                continue
+            if header_row == 4:
+                formula = f"=SUM({first_letter}{row_num}:{last_letter}{row_num})"
+            else:
+                formula = f"=IFERROR({total_letter}8/{total_letter}5,0)"
+            summary.cell(row_num, total_col, formula)
+        for col_num in range(total_col + 1, total_col_template + 1):
+            for row_num in row_values:
+                summary.cell(row_num, col_num).value = None
+        return first_col, total_col
+
+    source_atgm_col = col_to_excel(datgm.columns.stop)
+    first_sales_col, _ = write_gram_table(
+        4,
+        range(4, 9),
+        lambda idx, gram, letter: {
+            5: f"='ATGM DAILY SALE PRICE'!{source_atgm_col}{5 + 9 * idx}",
+            6: f"={letter}4*{letter}5",
+            7: f"={letter}6/'ATGM DAILY SALE PRICE'!$E$1",
+            8: f"='ATGM DAILY SALE PRICE'!{source_atgm_col}{8 + 9 * idx}"
+        }
+    )
+    first_avg_col, _ = write_gram_table(
+        10,
+        (10, 11),
+        lambda idx, gram, letter: {
+            11: f"=IFERROR({letter}8/{letter}5,0)"
+        }
+    )
+
+    purchase_label_col = find_header_column(10, "Gold Weight (Gram)")
+    if purchase_label_col is None:
+        raise ValueError("SUMMARY row 10 is missing the purchase gram label.")
+    purchase_first_col = purchase_label_col + 1
+    pnl_start_col = 4
+    if purchase_first_col + len(grams) >= first_sales_col:
+        raise ValueError("Purchase gram columns overlap the ATGM sales summary.")
+
+    source_purchase_count = 0
+    while isinstance(summary.cell(10, purchase_first_col + source_purchase_count).value, (int, float)):
+        source_purchase_count += 1
+    purchase_style_col = purchase_first_col + max(0, source_purchase_count - 1)
+    pnl_source_count = 0
+    while isinstance(summary.cell(18, pnl_start_col + pnl_source_count).value, (int, float)):
+        pnl_source_count += 1
+    pnl_style_col = pnl_start_col + max(0, pnl_source_count - 1)
+    expected_sales_by_gram = {
+        gram: f"{col_to_excel(expected_sales_col)}{inbound_rows[gram] + 25}"
+        for gram in grams
+    }
+
+    for idx, gram in enumerate(grams):
+        purchase_col = purchase_first_col + idx
+        purchase_letter = col_to_excel(purchase_col - 1)
+        if idx >= source_purchase_count:
+            for row_num in (10, 11):
+                copy_cell_full(
+                    summary,
+                    f"{col_to_excel(purchase_style_col - 1)}{row_num}",
+                    f"{purchase_letter}{row_num}",
+                    ""
+                )
+        summary.cell(10, purchase_col, gram)
+        summary.cell(11, purchase_col, f"=$D$7*{purchase_letter}10")
+
+        pnl_col = pnl_start_col + idx
+        pnl_letter = col_to_excel(pnl_col - 1)
+        if idx >= pnl_source_count:
+            for row_num in range(18, 24):
+                copy_cell_full(
+                    summary,
+                    f"{col_to_excel(pnl_style_col - 1)}{row_num}",
+                    f"{pnl_letter}{row_num}",
+                    ""
+                )
+        sales_letter = col_to_excel(first_avg_col + idx - 1)
+        summary.cell(18, pnl_col, gram)
+        summary.cell(19, pnl_col, f"={purchase_letter}11")
+        summary.cell(20, pnl_col, f"={sales_letter}11")
+        summary.cell(21, pnl_col, f"={pnl_letter}20-{pnl_letter}19")
+        summary.cell(22, pnl_col, f"={pnl_letter}21*{expected_sales_by_gram[gram]}")
+        summary.cell(23, pnl_col, f"=IFERROR({pnl_letter}21/{pnl_letter}19,0)")
+
+    for col_num in range(purchase_first_col + len(grams), purchase_first_col + source_purchase_count):
+        for row_num in (10, 11):
+            summary.cell(row_num, col_num).value = None
+    for col_num in range(pnl_start_col + len(grams), pnl_start_col + pnl_source_count):
+        for row_num in range(18, 24):
+            summary.cell(row_num, col_num).value = None
 
 def verifikasiPriceApprove(dataAtgm):
 
@@ -506,6 +1288,10 @@ def verifikasiPriceApprove(dataAtgm):
     )
 
     dfileLokasi["PRICE"] = dfileLokasi["Price"].astype(float)
+
+    gram_unik = sorted(dfileLokasi["GRAMATION"].dropna().unique().tolist())
+    log(f"Count distinct GRAMATION kolom O: {len(gram_unik)} {gram_unik}")
+
     for item in dataAtgm:
 
         # item["STATUS"] = "NO_CHANGE"
@@ -569,6 +1355,76 @@ def verifikasiPriceApprove(dataAtgm):
             # update lookup supaya tidak duplicate
             atgm_lookup[key] = len(dataAtgm) - 1
 
+    gram_price = {}
+    for _, row in dfileLokasi.iterrows():
+        gram = row["GRAMATION"]
+        if pd.isna(gram):
+            continue
+        gram_price.setdefault(float(gram), []).append(
+            (row["Approved At"].normalize(), float(row["PRICE"]))
+        )
+    for gram in gram_price:
+        gram_price[gram].sort(key=lambda x: x[0])
+
+    target_dates = {}
+    for item in dataAtgm:
+        try:
+            target_dates[item["DATE"]] = pd.to_datetime(
+                str(item["DATE"]).strip().upper(), format="%d %B %Y"
+            )
+        except Exception:
+            continue
+    for _, row in dfileLokasi.iterrows():
+        date_str = str(row["DATE"]).strip().upper()
+        target_dates.setdefault(date_str, row["Approved At"].normalize())
+
+    def cari_harga(target_dt, gram):
+        daftar = gram_price.get(float(gram))
+        if not daftar:
+            return None
+        prior = [harga for dt, harga in daftar if dt <= target_dt]
+        if prior:
+            return prior[-1]
+        return daftar[0][1]
+
+    ditambah = 0
+    for date_str, target_dt in target_dates.items():
+        for gram in gram_unik:
+            key = (date_str, gram)
+            if key in atgm_lookup:
+                continue
+            harga = cari_harga(target_dt, gram)
+            if harga is None:
+                log(f"WARN: harga tidak ada untuk gram {gram} di tanggal {date_str}")
+                continue
+            dataAtgm.append({
+                "DATE": date_str,
+                "GRAMATION": gram,
+                "PRICE": harga,
+                "QUANTITY": 0,
+            })
+            atgm_lookup[key] = len(dataAtgm) - 1
+            ditambah += 1
+    log(f"DataAtgm ditambahkan {ditambah} baris (tanggal x gram yang belum lengkap)")
+
+    def tgl_key(s):
+        try:
+            return pd.to_datetime(str(s).strip().upper(), format="%d %B %Y")
+        except Exception:
+            return pd.Timestamp.max
+    dataAtgm.sort(key=lambda item: (tgl_key(item["DATE"]), float(item["GRAMATION"])))
+
+    per_date = {}
+    for item in dataAtgm:
+        per_date.setdefault(item["DATE"], set()).add(float(item["GRAMATION"]))
+    belum = {
+        date_str: [g for g in gram_unik if g not in per_date.get(date_str, set())]
+        for date_str in target_dates
+    }
+    belum = {k: v for k, v in belum.items() if v}
+    if belum:
+        log(f"WARN: gram belum lengkap per tanggal {belum}")
+
     source_ws = wbApprove[wbApprove.sheetnames[0]]
 
     filtered_ws = wbApprove.copy_worksheet(source_ws)
@@ -586,7 +1442,7 @@ def verifikasiPriceApprove(dataAtgm):
     ):
         filtered_ws.append(row)
 
-    return filtered_ws, dataAtgm
+    return filtered_ws, dataAtgm, gram_unik
     # return wbApprove[wbApprove.sheetnames[0]],dataAtgm
 
 def cek_false(wb):
@@ -728,8 +1584,18 @@ wbreconcilaation,dreconcilaation = loadFileValues(file="./PROGRESS/RECONCILIATIO
 logTahapan(f"Verify all four reconciliation criteria.")
 dataFalse,dsheetSatu,datgm = cek_false(wbreconcilaation)
 
+gram_satu = set()
+for item in datgm:
+    gram = pd.to_numeric(
+        str(item.get("GRAMATION", "")).replace(",", "."),
+        errors="coerce"
+    )
+    if pd.notna(gram):
+        gram_satu.add(float(gram))
+
 logTahapan(f"Verify Price, from file APPROVED_PRICE_SITE.")
-dsheet, datgm = verifikasiPriceApprove(datgm)
+dsheet, datgm, gram_approved = verifikasiPriceApprove(datgm)
+master_grams = sorted(gram_satu.union(float(gram) for gram in gram_approved))
 
 if(len(dataFalse)>0):
     txt(dataFalse)
@@ -764,6 +1630,12 @@ elif(len(datgm)>0):
 
     logTahapan(f"Create the ATGM Daily Sale Price worksheet")
     df_final_atgm, df_clean,forSatu,summary =Catgm_daily(dAtgm) 
+    atgm_grams = set(pd.to_numeric(df_clean["GRAM"], errors="coerce").dropna().astype(float))
+    missing_atgm_grams = sorted(set(master_grams) - atgm_grams)
+    if missing_atgm_grams:
+        raise ValueError(
+            f"ATGM daily data is missing grams from SATU and APPROVED_PRICE: {missing_atgm_grams}"
+        )
     createATGM(df_final_atgm)
 
 
@@ -799,13 +1671,18 @@ elif(len(datgm)>0):
             start_row=5,
             end_row=17
         )
-   
+        align_inbound_grams(ws_new, master_grams, sync_detail_table=False)
         inboundShipmen(ws_new)
     else: 
         copy_sheet_to_workbook(
             wbInbound[nmsInbound[0]["sheet_name"]],
             wbFormat,
             "INBOUND"
+        )
+        align_inbound_grams(
+            wbFormat["INBOUND"],
+            master_grams,
+            sync_detail_table=True
         )
         # ws_template = wbFormat["INBOUNDNOTSHIP"]
         # ws_new = wbFormat.copy_worksheet(ws_template)
@@ -814,7 +1691,7 @@ elif(len(datgm)>0):
 
     # # # 3. generate SPA - SATU
     logTahapan(f"Apply ATGM pricing data to SATU files and perform additional validation checks")
-    atgmBaris = [3,12,21,30,39,48,57, 66]
+    atgmBaris = [3 + 9 * idx for idx in range(len(master_grams))]
     excel_row = 5
     colTotalAtgm = len(df_final_atgm.columns)
     iws = 0
@@ -827,6 +1704,7 @@ elif(len(datgm)>0):
                 ] =f"='ATGM DAILY SALE PRICE'!{col_to_excel(1+iws)}{atgmBaris[ilop]+1}"
                 # ] =f"='ATGM DAILY SALE PRICE'!{col_to_excel(colTotalAtgm)}{atgmBaris[ilop]+1}"
             iws+=1
+            configure_satu_gram_summary(ws, master_grams)
         copy_sheet_to_workbook(
             ws,
             wbFormat,
@@ -835,7 +1713,7 @@ elif(len(datgm)>0):
 
     # # 4. summary 
     logTahapan(f"Generate the Summary worksheet")
-    generateSummary(df_final_atgm)
+    generateSummary(df_final_atgm, master_grams)
 
     wbFormat.save(f"./RESULT/{outputFile}.xlsx")
     ddelete = ["SATUSIT","SATUSAT","SAP","INBOUNDNOTSHIP","INBOUNDSHIP","SUMMARYNOTSHIP","SUMMARYSHIP"]
