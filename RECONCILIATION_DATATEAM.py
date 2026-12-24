@@ -1,5 +1,6 @@
 
 import pandas as pd
+import re
 from copy import copy
 from openpyxl.formula.translate import Translator
 
@@ -244,7 +245,7 @@ def align_inbound_grams(ws, grams, sync_detail_table):
             cell._style = copy(snapshot["style"])
             value = snapshot["value"]
             if isinstance(value, str) and value.startswith("="):
-                value = value.replace("'INBOUND'!", "").replace("INBOUND!", "")
+                value = normalize_inbound_self_sheet_references(value)
                 origin_row = source_row if source_row else next(iter(main_gram_rows.values()))
                 origin = ws.cell(origin_row, col_num).coordinate
                 value = Translator(value, origin=origin).translate_formula(cell.coordinate)
@@ -962,11 +963,31 @@ def configure_satu_gram_summary(ws, grams):
             ws.cell(row_num, col_num).value = None
 
 
-def generateSummary(datgm, grams):
+def normalize_inbound_self_sheet_references(formula):
+    return re.sub(
+        r"(?:'(?:[^']*\])?INBOUND'|(?:\[[^\]]+\])?INBOUND)!",
+        "",
+        formula,
+        flags=re.IGNORECASE
+    )
+
+
+def remove_inbound_self_sheet_references(ws):
+    for row in ws.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                cell.value = normalize_inbound_self_sheet_references(cell.value)
+
+
+def generateSummary(datgm, grams, report_period):
     summary_name = "SUMMARYSHIP" if shipmen else "SUMMARYNOTSHIP"
     ws_template = wbFormat[summary_name]
     summary = wbFormat.copy_worksheet(ws_template)
     summary.title = "SUMMARY"
+    for cell in summary[2]:
+        title = str(cell.value or "")
+        if title.upper().startswith("RECONCILIATION -"):
+            cell.value = f"{title.rsplit(' - ', 1)[0]} - {report_period}"
     grams = sorted({float(gram) for gram in grams})
 
     source_inbound_ws = wbFormat["INBOUND"]
@@ -1549,6 +1570,7 @@ nmFormat,wbFormat,nmFormat,dformat = splitRespData(dformat)
 # 1. reconsile SAP SATU
 logTahapan(f"Execute the SAP-SATU reconciliation process")
 startIndexFile = 0  
+report_period = None
 for nmSap, dSap in sortNamaFile(dsap):
 
     nmSap, wbSap, nmsSap, sapData = splitRespData({
@@ -1560,6 +1582,13 @@ for nmSap, dSap in sortNamaFile(dsap):
     if nmSatuFile not in dsatu:
         print(f"File tidak ditemukan: {nmSatuFile}")
         continue
+
+    if report_period is None:
+        first_satu_date = nmSatuFile.upper().replace("SATU_", "", 1).replace(".XLSX", "")
+        report_period = datetime.strptime(
+            first_satu_date,
+            "%d_%B_%Y"
+        ).strftime("%B %Y").upper()
 
     nmSatu, wbSatu, nmsSatu, dSatu = splitRespData({
         nmSatuFile: dsatu[nmSatuFile]
@@ -1689,6 +1718,8 @@ elif(len(datgm)>0):
         # ws_new.title = "INBOUND"
         # reValueInbound(dInbound,ws_new)
 
+    remove_inbound_self_sheet_references(wbFormat["INBOUND"])
+
     # # # 3. generate SPA - SATU
     logTahapan(f"Apply ATGM pricing data to SATU files and perform additional validation checks")
     atgmBaris = [3 + 9 * idx for idx in range(len(master_grams))]
@@ -1713,7 +1744,9 @@ elif(len(datgm)>0):
 
     # # 4. summary 
     logTahapan(f"Generate the Summary worksheet")
-    generateSummary(df_final_atgm, master_grams)
+    if report_period is None:
+        raise ValueError("No matching SATU source file was found to determine the report period.")
+    generateSummary(df_final_atgm, master_grams, report_period)
 
     wbFormat.save(f"./RESULT/{outputFile}.xlsx")
     ddelete = ["SATUSIT","SATUSAT","SAP","INBOUNDNOTSHIP","INBOUNDSHIP","SUMMARYNOTSHIP","SUMMARYSHIP"]
